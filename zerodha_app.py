@@ -4,7 +4,7 @@ import pandas as pd
 from kiteconnect import KiteConnect
 
 st.set_page_config(page_title="Zerodha Swing Terminal", layout="wide")
-st.title("🎯 Stage 2 / VCP Swing Screener (Zerodha Kite)")
+st.title("🎯 Institutional Swing Terminal (Stage 2 + VCP)")
 
 # --- Sidebar: Zerodha Credentials ---
 st.sidebar.header("🔑 Kite Connect Auth")
@@ -20,10 +20,72 @@ if api_key and access_token:
     except Exception as e:
         st.sidebar.error(f"Auth Error: {e}")
 
-# Watchlist universe
+# ==========================================
+# 1. AUTOMATED MARKET HEALTH CHECK (NIFTY 50)
+# ==========================================
+def get_market_health():
+    try:
+        nifty = yf.download("^NSEI", period="1y", interval="1d", progress=False)
+        if isinstance(nifty.columns, pd.MultiIndex):
+            nifty.columns = [col[0] for col in nifty.columns]
+        
+        nifty['EMA20'] = nifty['Close'].ewm(span=20, adjust=False).mean()
+        nifty['SMA50'] = nifty['Close'].rolling(window=50).mean()
+        nifty['SMA200'] = nifty['Close'].rolling(window=200).mean()
+        
+        curr = nifty.iloc[-1]
+        close = float(curr['Close'])
+        ema20 = float(curr['EMA20'])
+        sma50 = float(curr['SMA50'])
+        sma200 = float(curr['SMA200'])
+        
+        if close > ema20 and ema20 > sma50:
+            regime = "🟢 BULLISH REGIME (Green Light for Swings)"
+            status = "safe"
+        elif close > sma50:
+            regime = "🟡 CAUTION REGIME (Index Pulling Back - Half Sizing)"
+            status = "caution"
+        else:
+            regime = "🔴 RISK-OFF REGIME (Index Below 50 SMA - Hold Cash)"
+            status = "risk_off"
+            
+        return {
+            "regime": regime,
+            "status": status,
+            "close": round(close, 2),
+            "ema20": round(ema20, 2),
+            "sma50": round(sma50, 2),
+            "sma200": round(sma200, 2)
+        }
+    except Exception:
+        return None
+
+# Render Market Health Banner
+market_data = get_market_health()
+if market_data:
+    st.subheader("🌐 Market Regime (Nifty 50)")
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Nifty 50 Close", market_data['close'])
+    col2.metric("20 EMA", market_data['ema20'])
+    col3.metric("50 SMA", market_data['sma50'])
+    col4.metric("200 SMA", market_data['sma200'])
+    
+    if market_data['status'] == "safe":
+        st.success(f"**Market Status:** {market_data['regime']}")
+    elif market_data['status'] == "caution":
+        st.warning(f"**Market Status:** {market_data['regime']}")
+    else:
+        st.error(f"**Market Status:** {market_data['regime']}")
+
+st.divider()
+
+# ==========================================
+# 2. STOCK SCREENER ENGINE
+# ==========================================
 WATCHLIST = [
     "RELIANCE.NS", "TCS.NS", "INFY.NS", "ICICIBANK.NS", "LT.NS",
-    "TATAMOTORS.NS", "BHARTIARTL.NS", "HINDALCO.NS", "DIXON.NS", "TRENT.NS"
+    "TATAMOTORS.NS", "BHARTIARTL.NS", "HINDALCO.NS", "DIXON.NS", "TRENT.NS",
+    "HAL.NS", "BEL.NS", "BHEL.NS", "POLYCAB.NS", "PERSISTENT.NS"
 ]
 
 def scan_stage2_vcp(symbol):
@@ -32,11 +94,9 @@ def scan_stage2_vcp(symbol):
         if len(df) < 200:
             return None
         
-        # Flatten MultiIndex columns if present
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = [col[0] for col in df.columns]
 
-        # Native Pandas Calculations (No external TA library needed)
         df['SMA20'] = df['Close'].rolling(window=20).mean()
         df['SMA50'] = df['Close'].rolling(window=50).mean()
         df['SMA200'] = df['Close'].rolling(window=200).mean()
@@ -46,16 +106,16 @@ def scan_stage2_vcp(symbol):
         high_52w = float(df['High'].max())
         low_52w = float(df['Low'].min())
 
-        # 1. Stage 2 Trend Template Rules
+        # Stage 2 Rules
         c1 = curr['Close'] > curr['SMA50'] > curr['SMA200']
-        c2 = curr['SMA200'] > df.iloc[-20]['SMA200']  # 200 SMA trending up
-        c3 = curr['Close'] >= 0.75 * high_52w         # Within 25% of 52w high
-        c4 = curr['Close'] >= 1.30 * low_52w         # At least 30% above 52w low
+        c2 = curr['SMA200'] > df.iloc[-20]['SMA200']
+        c3 = curr['Close'] >= 0.75 * high_52w
+        c4 = curr['Close'] >= 1.30 * low_52w
 
         if not (c1 and c2 and c3 and c4):
             return None
 
-        # 2. VCP Contraction & Pivot (Last 10 trading sessions)
+        # VCP Contraction & Pivot (10-day range)
         recent_10d = df.iloc[-10:]
         pivot_price = round(float(recent_10d['High'].max()), 2)
         base_low = round(float(recent_10d['Low'].min()), 2)
@@ -80,7 +140,9 @@ def scan_stage2_vcp(symbol):
     except Exception:
         return None
 
-# --- Scanner UI ---
+# ==========================================
+# 3. SCANNER UI & GTT EXECUTION
+# ==========================================
 if st.button("🔄 Scan Market Now"):
     results = []
     with st.spinner("Screening for Stage 2 & VCP setups..."):
@@ -94,7 +156,6 @@ if 'scan_results' in st.session_state and st.session_state['scan_results']:
     df_results = pd.DataFrame(st.session_state['scan_results'])
     st.dataframe(df_results, use_container_width=True)
 
-    # --- Zerodha 1-Click GTT Placement Section ---
     st.markdown("### ⚡ 1-Click Zerodha GTT Order Placement")
     
     col1, col2, col3 = st.columns(3)
@@ -106,6 +167,8 @@ if 'scan_results' in st.session_state and st.session_state['scan_results']:
     if col3.button(f"Place GTT for {selected_stock}"):
         if not kite:
             st.error("Please provide valid Kite credentials in the sidebar first.")
+        elif market_data and market_data['status'] == "risk_off":
+            st.warning("⚠️ Market is in Risk-Off regime! Placing new swing longs is not recommended.")
         else:
             try:
                 orders_payload = [{
